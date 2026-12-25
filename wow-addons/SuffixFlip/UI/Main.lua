@@ -176,7 +176,9 @@ local function Build()
 
     root:SetScript("OnShow", function()
         UI.Select(UI.Current().id)
-        ns.Ledger.QueryOwned(true)
+        if not ns.Queue.Has("owned") then
+            ns.Ledger.QueryOwned(true)
+        end
     end)
 end
 

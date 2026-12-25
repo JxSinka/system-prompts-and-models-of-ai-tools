@@ -7,7 +7,17 @@ local tab = { id = "post", label = "Post", width = 46, startText = "Rescan Bags"
 local card, list, title, fields = {}, nil, nil, {}
 local message = ""
 
-tab.start = function() ns.Sell.ScanBags() end
+-- Bags only make sense next to a current auction list: without it a listed copy looks unsold.
+tab.start = function()
+    tab.fresh = true
+    ns.Ledger.QueryOwned(true, function(ok)
+        if not ok and tab.fresh then
+            tab.fresh = false
+            message = "Couldn't read your auctions. Press Rescan Bags."
+            ns.Sell.ScanBags()
+        end
+    end)
+end
 
 local SOURCES = { suffix = "Suffix", dip = "Dip Watch", vendor = "Vendor", disenchant = "Disenchant", other = "Other", self = "Yourself" }
 local HOURS = { "2h", "8h", "24h" }
@@ -19,8 +29,15 @@ function tab.enter()
     end
     ns.Dip.Stop()
     ns.SetStatus("Ready", "")
-    ns.Sell.ScanBags()
+    tab.start()
 end
+
+ns.Listen("OWNED", function()
+    if tab.fresh and UI.Current() == tab and ns.Ledger.loaded then
+        tab.fresh = false
+        ns.Sell.ScanBags()
+    end
+end)
 
 local function Press()
     W.Commit()
@@ -128,7 +145,8 @@ function tab.Refresh()
             queued = queued + 1
         end
     end
-    title:SetText(("In bags (%d)   %d queued%s"):format(#ns.Sell.rows, queued, waiting > 0 and ", pricing " .. waiting .. " more" or ""))
+    title:SetText(tab.fresh and "Reading your auctions..."
+        or ("In bags (%d)   %d queued%s"):format(#ns.Sell.rows, queued, waiting > 0 and ", pricing " .. waiting .. " more" or ""))
     list:SetData(ns.Sell.rows)
     local pending = ns.Sell.pending
     local row = pending and pending.row or ns.Sell.Next()

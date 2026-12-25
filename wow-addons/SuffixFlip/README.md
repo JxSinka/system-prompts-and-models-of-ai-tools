@@ -50,4 +50,4 @@ A vanished auction may have been cancelled instead of bought. Relists by the sam
 
 ## Tests
 
-From `wow-addons`: `lua5.1 tests/run.lua` runs the suite, `lua5.1 tests/render.lua <dir>` draws every tab as HTML, `lua5.1 tests/bench.lua` times a 15,000-name scan, and `python3 tests/check_api.py <wow-ui-source>` checks API use against a checkout of Blizzard's `forever` source.
+From `wow-addons`: `lua5.1 tests/run.lua` runs the suite (83 tests, set `CLASSIC_LINKS=1` for the other link format), `lua5.1 tests/render.lua <dir>` draws every tab as HTML, `lua5.1 tests/bench.lua` times a 15,000-name scan, and `python3 tests/check_api.py <wow-ui-source>` checks API use against a checkout of Blizzard's `forever` source.

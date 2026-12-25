@@ -126,7 +126,12 @@ function I.SuffixFromLink(link)
     end
     local full = S.NameFromLink(link)
     if not full or full == "" then
-        return suffixID == 0 and "" or ns.db.suffixNames[suffixID], itemID
+        -- The client writes [] for an item it hasn't loaded. That says nothing about a suffix.
+        if not IsGear(itemID) then
+            return "", itemID
+        end
+        I.Get(itemID)
+        return ns.db.suffixNames[suffixID], itemID
     end
     if not IsGear(itemID) then
         return "", itemID

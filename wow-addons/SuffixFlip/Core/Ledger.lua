@@ -179,13 +179,78 @@ function G.Consume(key, quantity, src)
     return found and math.floor(cost + 0.5) or nil
 end
 
--- Our listings, keyed by auction ID. A record leaves when it sells, is cancelled or expires.
+-- Our listings, keyed by auction ID.
 function G.Posted(auctionID, info)
     ns.market.posted[auctionID] = info
 end
 
+-- Adds a new listing right away, so nothing has to wait for the next read of the auction list.
+function G.Listed(auctionID, info, timeLeft)
+    G.Posted(auctionID, info)
+    local itemID, suffixName = S.ParseKey(info.key)
+    table.insert(G.owned, {
+        auctionID = auctionID, key = info.key, itemID = itemID, suffix = suffixName or "",
+        itemKey = C_AuctionHouse.MakeItemKey(itemID, 0, 0, 0), price = info.unit, total = info.unit * info.qty,
+        quantity = info.qty, timeLeft = timeLeft,
+    })
+    ns.Fire("LEDGER")
+end
+
+-- A cancelled listing. Units that sold before the cancel still have a mail to come.
 function G.Removed(auctionID)
-    ns.market.posted[auctionID] = nil
+    if not ns.market then
+        return
+    end
+    local record = ns.market.posted[auctionID]
+    local back = record and record.qty or 0
+    for index, auction in ipairs(G.owned) do
+        if auction.auctionID == auctionID then
+            back = math.min(back, auction.quantity)
+            table.remove(G.owned, index)
+            break
+        end
+    end
+    if record then
+        record.qty = record.qty - back
+        if record.qty > 0 or (record.unmailed or 0) > 0 then
+            record.cancelled = true
+        else
+            ns.market.posted[auctionID] = nil
+        end
+    end
+    ns.Fire("LEDGER")
+end
+
+-- Units of each name we bought that are neither sold nor listed. Anything beyond that in the bags is
+-- the player's own. Empty until the auction list has been read: a listed copy must not make the
+-- player's own look bought.
+function G.Unlisted()
+    local left = {}
+    if not G.loaded then
+        return left
+    end
+    for _, record in ipairs(ns.market.buys) do
+        if record.left > 0 and not left[record.key] then
+            local _, _, units = G.Cost(record.key)
+            left[record.key] = units
+        end
+    end
+    local function Take(key, units)
+        if left[key] then
+            left[key] = left[key] - units
+        end
+    end
+    for _, auction in ipairs(G.owned) do
+        -- Our record also holds the units already sold whose mail is unread.
+        local record = ns.market.posted[auction.auctionID]
+        Take(auction.key, record and math.max(record.qty, auction.quantity) or auction.quantity)
+    end
+    for _, record in pairs(ns.market.posted) do
+        if record.cancelled then
+            Take(record.key, record.qty)
+        end
+    end
+    return left
 end
 
 -- `quantity` units of a listing of ours sold for `price` in all. A listing keeps two counts: qty, the
@@ -196,7 +261,11 @@ function G.Sold(auctionID, price, quantity, fromMail)
     if not record or record.qty <= 0 then
         return false
     end
-    quantity = math.min(quantity, record.qty)
+    if quantity > record.qty then
+        -- Part of it was already counted from the mail.
+        price = M.Round(price * record.qty / quantity)
+        quantity = record.qty
+    end
     record.qty = record.qty - quantity
     if not fromMail then
         -- The auction list shows a sale once, when the whole listing is done.
@@ -218,6 +287,12 @@ function G.Sold(auctionID, price, quantity, fromMail)
         cost and (", profit " .. M.Coins(net - cost, nil, true)) or "")
     ns.Fire("LEDGER")
     return true
+end
+
+-- The name the sale mail will use.
+function G.NameOf(link, itemID, suffixName)
+    local name = link and S.NameFromLink(link)
+    return name and name ~= "" and name or ns.Items.DisplayName(itemID, suffixName)
 end
 
 -- Reads Blizzard's list of our auctions. Sold ones stay on it until their gold is mailed.
@@ -251,7 +326,7 @@ function G.ReadOwned()
         local isSold = info.status == (Enum.AuctionStatus and Enum.AuctionStatus.Sold or 1)
         if not record and known then
             G.Posted(info.auctionID, {
-                key = key, unit = unit, qty = info.quantity, t = ns.Now(), name = ns.Items.DisplayName(itemID, suffixName),
+                key = key, unit = unit, qty = info.quantity, t = ns.Now(), name = G.NameOf(info.itemLink, itemID, suffixName),
             })
         end
         local auction = {
@@ -268,16 +343,22 @@ function G.ReadOwned()
     if loading and rereads < 10 then
         rereads = rereads + 1
         C_Timer.After(1, G.ReadOwned)
-    elseif not loading then
+        G.loaded = false
+    else
         rereads = 0
+        G.loaded = true
     end
     ns.Fire("OWNED")
 end
 
-function G.QueryOwned(front)
+ns.Listen("AH_CLOSED", function()
+    G.loaded = false
+end)
+
+function G.QueryOwned(front, done)
     ns.Queue.Clear("owned")
     ns.Queue.Push({
-        group = "owned", name = "your auctions", front = front, retries = 1,
+        group = "owned", name = "your auctions", front = front, retries = 1, done = done,
         send = function()
             C_AuctionHouse.QueryOwnedAuctions({})
         end,

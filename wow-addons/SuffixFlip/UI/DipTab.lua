@@ -241,10 +241,14 @@ function tab.Create(left, right)
     fields[6] = W.Money(left, 8, 208, function() return bait end, function(v) bait = v UI.Dirty() end)
     baitButton = W.Button(left, "Post bait", 8, 234, 148, function()
         W.Commit()
-        local row = BaitRow()
+        local pending = ns.Sell.pending
+        local row = pending and pending.bait and pending.row or BaitRow()
         local ok, reason = false, "none in your bags"
         if row then
             ok, reason = ns.Sell.Post(row, bait, 1)
+            if ns.Sell.pending then
+                ns.Sell.pending.bait = true
+            end
         end
         message = ok and "Posting one unit..." or W.Color(W.RED, reason)
         UI.Dirty()
@@ -424,7 +428,10 @@ function tab.Refresh()
     DrawChart(ready and plan or nil)
     buyButton:SetText(ready and plan.buy.qty > 0 and "Buy " .. plan.buy.qty or "Buy")
     buyButton:SetEnabled(ready and plan.buy.qty > 0 and not plan.data.stale and ns.Buy.commodity == nil or false)
-    baitButton:SetEnabled(bait > 0 and plan ~= nil and ns.Sell.pending == nil)
+    local pending = ns.Sell.pending
+    local confirm = pending and pending.bait and pending.needsConfirm
+    baitButton:SetText(confirm and W.Color(W.GREEN, "Confirm bait") or "Post bait")
+    baitButton:SetEnabled(confirm or bait > 0 and plan ~= nil and pending == nil)
     if not itemBox:HasFocus() then
         local slot = ns.Dip.Slot(selected)
         itemBox:SetText(slot and tostring(slot.itemID) or "")

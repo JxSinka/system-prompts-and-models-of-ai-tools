@@ -108,10 +108,16 @@ function P.PriceCommodity(row, tiers, set)
         return { hold = true, why = "bought for a vendor" }
     end
     local price, ahead, how = ns.Dip.ResalePrice(row.itemID, tiers, set.dipPriceHours)
+    local alone
     if not price then
-        return { hold = true, why = "none listed to compare" }
+        local usual = ns.Market.Usual(row.itemID)
+        price = usual or row.cost and M.FloorPrice(row.cost, math.max(100, set.minProfitPct))
+        alone = usual and "none listed, usual price" or "none listed, start price"
+        if not price then
+            return { hold = true, why = "none listed to compare" }
+        end
     end
-    local why = how == "flow" and ("%d ahead, sells in ~%dh"):format(ahead, set.dipPriceHours)
+    local why = alone or how == "flow" and ("%d ahead, sells in ~%dh"):format(ahead, set.dipPriceHours)
         or how == "lowest" and "match the lowest" or ("%d ahead (guess)"):format(ahead)
     if row.cost and M.Net(price * row.qty) <= row.cost * row.qty then
         return { price = price, hold = true, why = "at a loss now" }
@@ -148,26 +154,8 @@ P.Location = Location
 
 local bagTries = 0
 
--- Units of each name we bought that are neither sold nor listed. Anything beyond that in the bags is
--- the player's own.
-local function Unlisted()
-    local left = {}
-    for _, record in ipairs(ns.market.buys) do
-        if record.left > 0 and not left[record.key] then
-            local _, _, units = ns.Ledger.Cost(record.key)
-            left[record.key] = units
-        end
-    end
-    for _, auction in ipairs(ns.Ledger.owned) do
-        if left[auction.key] then
-            left[auction.key] = left[auction.key] - auction.quantity
-        end
-    end
-    return left
-end
-
 function P.ScanBags()
-    local bought, loading = Unlisted(), false
+    local bought, loading = ns.Ledger.Unlisted(), false
     local old = {}
     for _, row in ipairs(P.rows) do
         old[row.id] = row
@@ -203,7 +191,7 @@ function P.ScanBags()
                             vendor = item and item.v,
                         }
                         local before = old[row.id]
-                        if before then
+                        if before and not before.posted then
                             row.skipped, row.userQueued = before.skipped, before.userQueued
                             row.queued = before.userQueued
                         end
@@ -259,11 +247,11 @@ function P.Reprice(row)
     end
     row.waiting = nil
     row.price, row.why, row.hold, row.undercut = plan.price, plan.why, plan.hold, plan.undercut
-    if row.queued == nil then
+    if row.userQueued ~= nil then
+        row.queued = row.userQueued
+    else
         -- Things you did not buy here stay unticked, so your own gear never gets listed by accident.
-        row.queued = not row.hold and row.src ~= "other"
-    elseif row.hold and not row.userQueued then
-        row.queued = false
+        row.queued = not row.hold and not row.failed and row.src ~= "other"
     end
     row.duration = P.Duration(row, row.undercut, ns.set)
 end
@@ -272,7 +260,9 @@ end
 function P.PriceAll()
     ns.Queue.Clear("post")
     local asked = {}
-    for _, row in ipairs(P.rows) do
+    -- Each search jumps the queue, so the last one pushed goes first.
+    for index = #P.rows, 1, -1 do
+        local row = P.rows[index]
         P.Reprice(row)
         if row.waiting and not asked[row.itemID] then
             asked[row.itemID] = true
@@ -387,9 +377,9 @@ function P.Post(row, price, quantity)
 end
 
 -- Drops a post the game wants confirmed.
-function P.Forget()
+function P.Forget(expired)
     if P.pending and P.pending.needsConfirm then
-        P.pending.row.skipped = true
+        P.pending.row.skipped = not expired or nil
         P.pending = nil
         ns.SetStatus("Not posted.")
         ns.Fire("POST")
@@ -411,7 +401,7 @@ end)
 
 local function PostFailed(reason)
     if P.pending then
-        P.pending.row.queued = false
+        P.pending.row.queued, P.pending.row.userQueued, P.pending.row.failed = false, nil, true
         P.pending.row.why = reason
         P.pending = nil
         ns.SetStatus("Not posted: " .. reason)
@@ -421,17 +411,28 @@ end
 
 ns.On("AUCTION_HOUSE_AUCTION_CREATED", function(auctionID)
     local pending = P.pending
-    if not pending then
-        return
+    if not pending or pending.needsConfirm then
+        return -- made on Blizzard's own Sell tab
     end
     P.pending = nil
     local row = pending.row
     row.posted, row.postedAt = true, pending.unit
     if auctionID then
-        ns.Ledger.Posted(auctionID, {
+        local seconds = ({ 7200, 28800, 86400 })[pending.duration]
+        ns.Ledger.Listed(auctionID, {
             key = row.key, unit = pending.unit, qty = pending.qty, t = ns.Now(), deposit = pending.deposit,
-            name = ns.Items.DisplayName(row.itemID, row.suffix),
-        })
+            name = ns.Ledger.NameOf(row.link, row.itemID, row.suffix),
+        }, seconds)
+        -- The copies we know of now include this one, which counts toward "Own at most".
+        local snap = not row.commodity and ns.market.snap[row.itemID]
+        if snap then
+            snap.a[auctionID] = { row.suffix, pending.unit, ns.Now() + seconds, "", 1, 0 }
+            for _, other in ipairs(P.rows) do
+                if other.itemID == row.itemID and not other.posted then
+                    P.Reprice(other)
+                end
+            end
+        end
     end
     if row.commodity and pending.qty < row.qty then
         row.posted = nil
@@ -448,9 +449,9 @@ end)
 
 ns.On("AUCTION_HOUSE_SHOW_ERROR", function(errorID)
     -- An error can belong to a purchase or a cancel that is still under way.
-    if P.pending and not ns.Buy.pending and not P.cancelling then
+    if P.pending and not P.pending.needsConfirm and not ns.Buy.pending and not P.cancelling then
         PostFailed("error " .. tostring(errorID))
-    elseif P.cancelling and not ns.Buy.pending and not P.pending then
+    elseif P.cancelling and not ns.Buy.pending and (not P.pending or P.pending.needsConfirm) then
         P.CancelFailed("the game refused, error " .. tostring(errorID))
     end
 end)
@@ -459,6 +460,9 @@ ns.Listen("LOADED", function()
     C_Timer.NewTicker(1, function()
         if P.pending and not P.pending.needsConfirm and GetTime() - P.pending.sent > 12 then
             PostFailed("no answer, rescan bags")
+        end
+        if P.pending and P.pending.needsConfirm and GetTime() - P.pending.sent > 30 then
+            P.Forget(true)
         end
         if P.cancelling and GetTime() - P.cancelling.sentAt > 8 then
             P.CancelFailed("no answer, check again")
@@ -627,6 +631,12 @@ ns.On("AUCTION_CANCELED", function(auctionID)
     for _, row in ipairs(P.cancelRows) do
         if row.auctionID == auctionID then
             row.cancelled, row.why = "done", "cancelled, now in your mail"
+        end
+    end
+    for _, auction in ipairs(ns.Ledger.owned) do
+        local snap = auction.auctionID == auctionID and ns.market.snap[auction.itemID]
+        if snap then
+            snap.a[auctionID] = nil
         end
     end
     ns.Ledger.Removed(auctionID)

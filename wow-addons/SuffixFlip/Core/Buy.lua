@@ -277,7 +277,7 @@ ns.On("AUCTION_HOUSE_SHOW_ERROR", function(errorID)
     -- One event serves every kind of failure. An unknown error, or one that a post could have caused,
     -- leaves the purchase waiting for its own answer.
     local reason = ERRORS[errorID]
-    if not reason or ns.Sell.pending then
+    if not reason or ns.Sell.pending and not ns.Sell.pending.needsConfirm then
         return
     end
     if B.pending then

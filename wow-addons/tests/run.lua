@@ -1268,6 +1268,178 @@ Test("the dip profit check asks for a second press", function()
     Eq(client.calls.StartCommoditiesPurchase, 1)
 end)
 
+local OWL = "20001|of the Owl"
+
+local function Robe(client, ns, price)
+    ns.Ledger.Bought({ key = OWL, itemID = 20001, price = price or 3000, src = "suffix" })
+end
+
+local function QueuedRows(ns)
+    local count = 0
+    for _, row in ipairs(ns.Sell.rows) do
+        count = count + (row.queued and not row.posted and 1 or 0)
+    end
+    return count
+end
+
+Test("the player's own robe isn't taken for the listed one after a login", function()
+    local client, ns = Client()
+    Robe(client, ns)
+    client:Auction(20001, 9, 9100, { mine = true, owner = "Me" })
+    client:Give(20001, 9, 1)
+    Open(client, ns, "post")
+    for _ = 1, 30 do
+        Eq(QueuedRows(ns), 0)
+        client:Advance(0.2)
+    end
+    Eq(ns.Sell.rows[1].src, "other")
+end)
+
+Test("a cancelled copy comes back as bought and is ready to repost", function()
+    local client, ns = Client()
+    ns.set.maxOwn = 2
+    local ours = {}
+    for index = 1, 2 do
+        Robe(client, ns)
+        ours[index] = client:Auction(20001, 9, 9100, { mine = true, owner = "Me" })
+    end
+    Open(client, ns, "cancel")
+    client:Advance(3)
+    for index = 1, 2 do
+        InClick(client, ns.Sell.Cancel, ns.Sell.cancelRows[index])
+        client:Advance(2)
+        client:Give(20001, 9, 1)
+    end
+    ns.UI.Select("post")
+    client:Advance(3)
+    Eq(QueuedRows(ns), 2)
+    Eq(ns.Sell.rows[1].cost, 3000)
+end)
+
+Test("posting stops at the most copies you want listed", function()
+    local client, ns = Client()
+    ns.set.maxOwn = 2
+    for _ = 1, 5 do
+        Robe(client, ns)
+        client:Give(20001, 9, 1)
+    end
+    Open(client, ns, "post")
+    client:Advance(3)
+    for _ = 1, 5 do
+        local row = ns.Sell.Next()
+        if row then
+            InClick(client, ns.Sell.Post, row)
+            client:Advance(2)
+        end
+    end
+    Eq(client.calls.PostItem, 2)
+end)
+
+Test("an unconfirmed post expires and never claims Blizzard's own post", function()
+    local client, ns = Client()
+    client:Give(20001, 9, 1)
+    Robe(client, ns)
+    client.warnPost = true
+    Open(client, ns, "post")
+    client:Advance(3)
+    InClick(client, ns.Sell.Post, ns.Sell.Next())
+    client:Advance(1)
+    client:Fire("AUCTION_HOUSE_AUCTION_CREATED", 987)
+    Eq(ns.market.posted[987], nil)
+    assert(ns.Sell.pending)
+    client:Advance(32)
+    Eq(ns.Sell.pending, nil)
+end)
+
+Test("a link without a name waits instead of dropping the suffix", function()
+    local _, ns = Client()
+    local name, itemID = ns.Items.SuffixFromLink("|Hitem:20001::::::::19:1482:::1:12734::::::|h[]|h")
+    Eq(name, nil)
+    Eq(itemID, 20001)
+    Eq((ns.Items.SuffixFromLink("|Hitem:17056::::::::19:1482:::::::::|h[]|h")), "")
+end)
+
+Test("part of a commodity listing sells: price, bags and cancel all add up", function()
+    local function Feathers()
+        local client, ns = Client()
+        ns.Ledger.Bought({ key = "17056|", itemID = 17056, price = 5400, qty = 300, src = "dip" })
+        ns.Ledger.Listed(9, { key = "17056|", unit = 40, qty = 300, t = ns.Now(), name = "Light Feather" }, 7200)
+        ns.Ledger.loaded = true
+        client.inbox[1] = { name = "Light Feather", price = 4000, count = 100 }
+        return client, ns
+    end
+    local client, ns = Feathers()
+    client.G.TakeInboxMoney(1)
+    ns.Ledger.Sold(9, 12000, 300)
+    Eq(ns.Ledger.Day().sold, M.Net(4000) + M.Net(8000))
+    client, ns = Feathers()
+    ns.Ledger.owned[1].quantity = 200 -- 100 sold, mail unread
+    Eq(ns.Ledger.Unlisted()["17056|"], 0, "none in the bags are ours")
+    client:Fire("AUCTION_CANCELED", 9)
+    Eq(ns.Ledger.Unlisted()["17056|"], 200)
+    client.G.TakeInboxMoney(1)
+    Eq(ns.market.buys[1].left, 200)
+    Eq(ns.Ledger.Unlisted()["17056|"], 200)
+end)
+
+Test("a tick on your own item ends once it is posted", function()
+    local client, ns = Client()
+    client:Give(17056, 0, 20)
+    client:Auction(17056, 0, 60, { count = 1000 })
+    Open(client, ns, "post")
+    client:Advance(3)
+    local row = ns.Sell.rows[1]
+    Eq(row.queued, false)
+    row.queued, row.userQueued = true, true
+    InClick(client, ns.Sell.Post, row)
+    client:Advance(2)
+    client:Give(17056, 0, 20)
+    client:Click(client:Find("Rescan Bags"))
+    client:Advance(3)
+    Eq(ns.Sell.rows[1].queued, false)
+end)
+
+Test("a held item queues itself when its price becomes fine", function()
+    local client, ns = Client()
+    client:Give(20001, 9, 1)
+    Robe(client, ns)
+    ns.set.gearMinPrice = 5000000
+    Open(client, ns, "post")
+    client:Advance(3)
+    Eq(ns.Sell.Next(), nil)
+    ns.set.gearMinPrice = 2000
+    ns.Sell.Reprice(ns.Sell.rows[1])
+    assert(ns.Sell.Next())
+end)
+
+Test("bought items are priced before the player's own", function()
+    local client, ns = Client()
+    client:Give(15210, 5, 1)
+    client:Give(20003, 5, 1)
+    client:Give(20001, 9, 1)
+    Robe(client, ns)
+    local first
+    local search = client.G.C_AuctionHouse.SendSellSearchQuery
+    client.G.C_AuctionHouse.SendSellSearchQuery = function(key, ...)
+        first = first or key.itemID
+        return search(key, ...)
+    end
+    Open(client, ns, "post")
+    client:Advance(5)
+    Eq(first, 20001)
+end)
+
+Test("a dip nobody else lists still gets a price", function()
+    local client, ns = Client()
+    client:Give(17056, 0, 40)
+    ns.Ledger.Bought({ key = "17056|", itemID = 17056, price = 720, qty = 40, src = "dip" })
+    Open(client, ns, "post")
+    client:Advance(3)
+    Eq(ns.Sell.rows[1].why, "none listed, start price")
+    assert(ns.Sell.rows[1].price >= 36)
+    Eq(ns.Sell.rows[1].queued, true)
+end)
+
 ----------------------------------------------------------------------------------------------------
 
 print(("%d passed, %d failed"):format(passed, #failed))
