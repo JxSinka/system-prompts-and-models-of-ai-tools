@@ -59,7 +59,7 @@ I ran the addon against an invented market of 300 greens and 40 commodities for 
 | Same, estimates trusted | 5g | 6g, 17g, 14g |
 | Vendor flips and dips from 1 silver (two starts) | 1s | under 5s |
 
-Version 1.0.0 lost nearly all its gold in this market by buying out whole commodities and by paying deposits it never counted. Deposits are still the biggest cost: with estimates trusted they took 34g to 53g in the 100g runs.
+With every tab in use, version 1.0.0 ended all three 100g weeks with under 20s in cash and gear. The rest had gone into whole commodity stocks bought too dear. This version ended them with 67g to 115g, plus unsold commodities. Deposits are still the biggest cost: with estimates trusted they took 34g to 53g in the 100g runs.
 
 ## Commands
 
