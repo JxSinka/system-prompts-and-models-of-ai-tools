@@ -74,6 +74,7 @@ G.RESALE = { suffix = true, dip = true }
 
 local owed -- deposits still needed to list what we hold
 local holdings -- key -> units, rebuilt after the ledger or our listings change
+local summary -- totals over everything unsold, asked for once per name in a scan
 
 local function Holdings()
     local held, listed = {}, {}
@@ -132,7 +133,7 @@ function G.Forget(key)
 end
 
 local function Forget()
-    holdings, owed = nil, nil
+    holdings, owed, summary = nil, nil, nil
 end
 ns.Listen("LEDGER", Forget)
 ns.Listen("OWNED", Forget)
@@ -159,6 +160,18 @@ function G.Cost(key)
         return nil
     end
     return math.ceil(cost - 1e-6), src, units
+end
+
+-- Gold tied up in unsold units bought to resell, and when the newest of them was bought.
+function G.HeldCost(key)
+    local cost, newest = 0, nil
+    for _, record in ipairs(ns.market.buys) do
+        if record.key == key and record.left > 0 and G.RESALE[record.src] then
+            cost = cost + record.price / record.qty * record.left
+            newest = math.max(newest or record.t, record.t)
+        end
+    end
+    return math.floor(cost), newest
 end
 
 -- Takes units out of the oldest purchases. Returns their cost, or nil when we never bought any.
@@ -346,24 +359,35 @@ function G.ReadOwned()
         G.loaded = false
     else
         rereads = 0
-        G.loaded = true
+        G.read = true
+        G.loaded = C_AuctionHouse.HasFullOwnedAuctionResults()
     end
     ns.Fire("OWNED")
 end
 
 ns.Listen("AH_CLOSED", function()
-    G.loaded = false
+    G.loaded, G.read = false, false
 end)
 
 function G.QueryOwned(front, done)
     ns.Queue.Clear("owned")
     ns.Queue.Push({
-        group = "owned", name = "your auctions", front = front, retries = 1, done = done,
+        group = "owned", name = "your auctions", front = front, retries = 1,
+        done = function(ok)
+            if not ok and G.read and not G.loaded then
+                -- The client never called the list complete. What it did send will have to do.
+                G.loaded = true
+                ns.Fire("OWNED")
+            end
+            if done then
+                done(ok)
+            end
+        end,
         send = function()
             C_AuctionHouse.QueryOwnedAuctions({})
         end,
         events = {
-            OWNED_AUCTIONS_UPDATED = function() return true end,
+            OWNED_AUCTIONS_UPDATED = C_AuctionHouse.HasFullOwnedAuctionResults,
         },
     })
 end
@@ -398,7 +422,9 @@ local function MatchInvoice(index)
     local price = bid and bid > 0 and bid or buyout or 0
     local best, bestUnits
     for auctionID, record in pairs(ns.market.posted) do
-        if record.name == itemName and record.unit > 0 then
+        -- The mail may leave the suffix off, so the plain name with the right price counts too.
+        local item = ns.Items.Get((S.ParseKey(record.key)))
+        if (record.name == itemName or item and item.n == itemName) and record.unit > 0 then
             local units = (count or 0) > 0 and count or math.max(1, M.Round(price / record.unit))
             if math.abs(record.unit * units - price) <= 1 then
                 if (record.unmailed or 0) >= units then
@@ -447,6 +473,9 @@ end)
 
 -- Profit already banked plus what is still out there, for /sflip stats.
 function G.Summary()
+    if summary then
+        return summary
+    end
     local open, openCost, gearCost = 0, 0, 0
     for _, record in ipairs(ns.market.buys) do
         if record.left > 0 then
@@ -457,5 +486,6 @@ function G.Summary()
             end
         end
     end
-    return { open = open, openCost = math.floor(openCost), gearCost = math.floor(gearCost), days = ns.market.days }
+    summary = { open = open, openCost = math.floor(openCost), gearCost = math.floor(gearCost), days = ns.market.days }
+    return summary
 end

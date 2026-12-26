@@ -90,7 +90,10 @@ function I.SuffixName(itemKey)
             return nil
         end
         local info = C_AuctionHouse.GetItemKeyInfo(itemKey)
-        return info and S.Split(info.itemName, item.n) or ""
+        if not info then
+            return nil -- still loading; calling it plain would hide the item from the Suffix tab
+        end
+        return S.Split(info.itemName, item.n) or ""
     end
     local name = ns.db.suffixNames[suffixID]
     if name then

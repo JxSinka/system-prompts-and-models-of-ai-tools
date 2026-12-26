@@ -254,7 +254,7 @@ function tab.Create(left, right)
         UI.Dirty()
     end)
     stats = W.Text(left, "", 8, 268, "GameFontHighlightSmall", 148)
-    W.Text(left, "Buys the cheapest third, rounded up, and leaves the rest so the price recovers around you.",
+    W.Text(left, "Each press buys a third of the stock under your max. Keep going until it is gone: what stays listed sells before yours.",
         8, 384, "GameFontDisableSmall", 148)
 
     for index = 1, ns.Dip.SLOTS do
@@ -345,8 +345,8 @@ local function Note(plan)
         lines[#lines + 1] = ("Buy %d, leave %d listed. Never over %s each."):format(buy.qty, buy.eligible - buy.qty, M.Plain(plan.slot.max))
     end
     if buy.limited then
-        lines[#lines + 1] = ("Your gold covers %d of %d. The other %d, from %s, have to sell before yours."):format(
-            buy.qty, buy.want, buy.want - buy.qty, M.Plain(buy.nextPrice))
+        lines[#lines + 1] = ("Your %s covers %d of %d. The other %d, from %s, have to sell before yours."):format(
+            plan.capped and "limit for one item" or "gold", buy.qty, buy.want, buy.want - buy.qty, M.Plain(buy.nextPrice))
     end
     if plan.slot.done then
         lines[#lines + 1] = "You have what you wanted. Set a new count, or press x."

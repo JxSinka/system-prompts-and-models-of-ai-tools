@@ -2,7 +2,7 @@
 local ADDON, ns = ...
 
 ns.name = "SuffixFlip"
-ns.version = "1.0.0"
+ns.version = "1.1.0"
 
 local frame = CreateFrame("Frame")
 local handlers = {}
@@ -79,6 +79,9 @@ ns.defaults = {
     reservePct = 10,
     maxPctPerBuy = 0, -- 0 picks a share by purse size
     maxOwn = 2,
+    relists = 5, -- deposits a gear buy must be able to lose and still pay
+    maxInGear = 50, -- share of everything owned that may sit in unsold gear
+    trustEst = false,
     wheel = false,
     -- Vendor tab
     vendorMinProfit = 1,
@@ -96,7 +99,12 @@ ns.defaults = {
     dipDuration = 2,
     dipPriceHours = 24,
     gearMinPrice = 2000,
+    latePct = 10, -- profit still asked once a piece has been held for a day
     showFrom = { dip = true, suffix = true, vendor = true, disenchant = true, other = true },
+    -- Cancel tab
+    cancelTied = true,
+    cancelIgnorePct = 0,
+    cancelMaxLoss = 2, -- percent of the price a cancel may cost
     -- Other
     goal = 10000000,
     tooltip = true,
@@ -149,7 +157,7 @@ function ns.UseMarket(id, keep)
     end
     db.markets[id] = db.markets[id] or {}
     local market = db.markets[id]
-    for _, key in ipairs({ "price", "sales", "mult", "snap", "flow", "buys", "posted", "days", "crafts" }) do
+    for _, key in ipairs({ "price", "sales", "mult", "snap", "flow", "buys", "posted", "days", "crafts", "cancels" }) do
         market[key] = market[key] or {}
     end
     ns.marketID = id

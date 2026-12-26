@@ -4,7 +4,7 @@
 --   full:   everything, for price history, dips and disenchant values
 local _, ns = ...
 
-local C = { deals = {}, vendorDeals = {}, deDeals = {}, dips = {}, stats = {} }
+local C = { deals = {}, vendorDeals = {}, deDeals = {}, dips = {}, stats = {}, unnamed = 0 }
 ns.Scan = C
 
 local M, S = ns.Math, ns.Suffix
@@ -30,13 +30,36 @@ function C.Running()
     return pass and pass.mode
 end
 
-local DEPOSIT = { 0.05, 0.20, 0.60 } -- share of the vendor price for 2, 8 and 24 hours
+-- Share of the vendor price for 2, 8 and 24 hours. Corrected by the first real post of each length.
+local DEPOSIT = { 0.05, 0.20, 0.60 }
+
+function C.LearnDeposit(duration, deposit, vendorPrice)
+    if vendorPrice and vendorPrice >= 100 then
+        ns.db.deposits = ns.db.deposits or {}
+        ns.db.deposits[duration] = deposit / vendorPrice
+    end
+end
 
 -- What listing the item will cost up front. Broke flippers get stuck here: the gear is bought and
 -- there is nothing left to post it with.
 function C.Deposit(itemID)
     local item = ns.Items.Get(itemID)
-    return item and math.max(1, math.floor(item.v * DEPOSIT[ns.set.gearDuration])) or 0
+    local duration = ns.set.gearDuration
+    local share = ns.db.deposits and ns.db.deposits[duration] or DEPOSIT[duration]
+    return item and math.max(1, math.floor(item.v * share)) or 0
+end
+
+-- Enough of everything owned may sit in unsold gear, and no more: a flip that waits a week is fine
+-- only while there is gold left for the next one.
+local function GearIsFull(buy)
+    local held = ns.Ledger.Summary()
+    return ns.set.maxInGear < 100 and held.gearCost + buy > (GetMoney() + held.openCost) * ns.set.maxInGear / 100
+end
+
+-- An estimate counts as Ready only when asked for, for a name worth at least twice the plain item,
+-- and with a tenth of the purse at most.
+local function EstimateWillDo(value, buy)
+    return ns.set.trustEst and value.mult >= 2 and buy <= GetMoney() / 10
 end
 
 local function Fails(itemID, value, buy, sell, own, deposit)
@@ -49,9 +72,11 @@ local function Fails(itemID, value, buy, sell, own, deposit)
     end
     if M.ProfitPct(buy, sell) < set.minProfitPct then
         fails.profit = "profit under " .. set.minProfitPct .. "%"
+    elseif M.ProfitPct(buy + set.relists * C.Deposit(itemID), sell) < set.minProfitPct then
+        fails.profit = ("under %d%% after %d lost deposits"):format(set.minProfitPct, set.relists)
     end
     if value.src == "est" then
-        fails.sales = "estimated, no sales seen"
+        fails.sales = not EstimateWillDo(value, buy) and "estimated, no sales seen" or nil
     elseif value.count < set.minSales then
         fails.sales = ("only %d sales seen"):format(value.count)
     end
@@ -69,15 +94,17 @@ local function Fails(itemID, value, buy, sell, own, deposit)
         fails.gold = ("over %s, your limit for one buy"):format(M.Plain(C.BuyCap(), 2))
     elseif buy + deposit > GetMoney() then
         fails.gold = "no gold left for its deposit of " .. M.Plain(deposit)
+    elseif GearIsFull(buy) then
+        fails.gold = ("over %d%% of your gold would sit in gear"):format(set.maxInGear)
     end
     return fails
 end
 
--- The most one buy may cost. A small purse has to bet bigger to get started: the video's first two
--- gear buys were 27% and 49% of his gold. Automatic is half the purse up to 2g 50s, a quarter up to
--- 12g 50s, then a tenth. It never falls as the purse grows.
-function C.BuyCap()
-    local money = GetMoney()
+-- The most one buy may cost. A small purse has to bet bigger to get started: the video's early gear
+-- buys ran from 27% to 97% of his gold. Automatic is half the purse up to 2g 50s, a quarter up to
+-- 12g 50s, then a tenth. It never falls as the purse grows. `held` adds gold already in the same item.
+function C.BuyCap(held)
+    local money = GetMoney() + (held or 0)
     local cap
     if ns.set.maxPctPerBuy > 0 then
         cap = money * ns.set.maxPctPerBuy / 100
@@ -261,7 +288,9 @@ local function CheckVendor(itemKey, price, quantity)
     if not item then
         return false
     end
-    local id = ("%d:%d"):format(itemKey.itemID, itemKey.itemSuffix or 0)
+    -- One item can have several rows. They come cheapest first, so a shared ID would let a dear row
+    -- wipe out a cheap one.
+    local id = ("%d:%d:%d"):format(itemKey.itemID, itemKey.itemSuffix or 0, itemKey.itemLevel or 0)
     if IsGone(id, price) then
         return true
     end
@@ -366,6 +395,8 @@ local function RetryUnresolved(limit)
             row.tries = (row.tries or 0) + 1
             if row.tries < 60 then
                 unresolved[#unresolved + 1] = row
+            else
+                C.unnamed = C.unnamed + 1
             end
         end
     end
@@ -489,10 +520,9 @@ function PlanGaps()
 end
 
 local function ReadGap(itemID, tiers)
-    -- One listing at 999g is no market: count on twice the usual price at most, or three times the lowest.
-    local usual = ns.Market.Usual(itemID)
-    local cap = usual and usual * 2 or tiers[1] and tiers[1].price * 3 or 0
-    local gap = M.BestGap(tiers, M.Spendable(GetMoney(), ns.set.reservePct), 5, cap)
+    -- One listing at 999g is no market, and a pile that takes a week to sell is no quick flip.
+    local flow = ns.Dip.Flow(itemID)
+    local gap = M.BestGap(tiers, C.BuyCap(), 5, ns.Dip.Reference(itemID, tiers) or 0, flow and math.max(20, flow * 24))
     C.gaps[itemID] = gap
     if gap then
         gap.itemID, gap.seen = itemID, ns.Now()

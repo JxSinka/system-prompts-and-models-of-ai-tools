@@ -70,22 +70,29 @@ function D.Flow(itemID)
     end
 end
 
--- The price to ask so the stack sells within `hours`. Returns price, units ahead, how it was found.
-function D.ResalePrice(itemID, tiers, hours)
+-- The most a unit can be counted on to bring: the usual price, or the middle unit of the stock before
+-- we touch it. Buying a pile leaves only dearer listings, and those are no market of their own.
+function D.Reference(itemID, tiers)
+    return ns.Market.Usual(itemID) or M.MiddleUnit(tiers)
+end
+
+-- The price to ask so the stack sells within `hours`. `reference` is set when planning a purchase and
+-- caps the answer. Returns price, units ahead, how it was found.
+function D.ResalePrice(itemID, tiers, hours, reference)
     if not tiers or #tiers == 0 then
         return nil
     end
     tiers = M.WithoutBait(tiers)
-    -- However fast it sells, don't count on a price far above what it goes for.
+    -- A listing we already hold may ask for more, up to twice the usual price.
     local usual = ns.Market.Usual(itemID)
-    local cap = math.max(tiers[1].price, usual and usual * 2 or tiers[1].price * 3)
+    local cap = reference or usual and usual * 2 or tiers[1].price * 3
     local flow = D.Flow(itemID)
     if flow then
         local price, ahead = M.PriceWithAhead(tiers, flow * hours)
         return math.min(price, cap), ahead, "flow"
     end
     if hours <= 1 then
-        return tiers[1].price, 0, "lowest"
+        return math.min(tiers[1].price, cap), 0, "lowest"
     end
     local stock = 0
     for _, tier in ipairs(tiers) do
@@ -125,7 +132,7 @@ function D.Received(itemID, tiers, own)
         local slot = D.Slot(index)
         if slot and slot.itemID == itemID and slot.max == 0 then
             local usual = ns.Market.Usual(itemID)
-            local resale = D.ResalePrice(itemID, tiers, 24)
+            local resale = D.ResalePrice(itemID, tiers, 24, D.Reference(itemID, tiers))
             slot.max = usual and M.MaxBuy(usual, ns.set.dipMargin) or resale and M.MaxBuy(resale, ns.set.dipMargin) or 0
         end
     end
@@ -146,7 +153,16 @@ function D.Plan(index)
         plan.state = data and "none listed" or "waiting"
         return plan
     end
-    local budget = M.Spendable(GetMoney(), ns.set.reservePct)
+    plan.self = (slot.need or 0) > 0 or slot.craft
+    -- One item may tie up as much as one gear buy, counting what we already hold of it.
+    local budget, held = M.Spendable(GetMoney(), ns.set.reservePct), 0
+    if not plan.self then
+        held = ns.Ledger.HeldCost(ns.Suffix.Key(itemID, ""))
+        local cap = math.max(0, ns.Scan.BuyCap(held) - held)
+        plan.capped = cap < budget
+        budget = math.min(budget, cap)
+    end
+    plan.held = held
     local pct = slot.done and 0 or slot.pct or ns.set.dipBuyPct
     plan.buy = M.PlanBuy(data.tiers, slot.max, pct, budget)
     if (slot.need or 0) > 0 and plan.buy.eligible > 0 then
@@ -164,7 +180,7 @@ function D.Plan(index)
             rest[#rest + 1] = { price = tier.price, qty = tier.qty - take }
         end
     end
-    plan.resale, plan.ahead, plan.how = D.ResalePrice(itemID, rest, 24)
+    plan.resale, plan.ahead, plan.how = D.ResalePrice(itemID, #rest > 0 and rest or data.tiers, 24, D.Reference(itemID, data.tiers))
     plan.payUpTo = plan.resale and M.MaxBuy(plan.resale, ns.set.dipMargin)
     plan.flow = D.Flow(itemID)
     if plan.buy.qty > 0 and plan.resale then
@@ -173,7 +189,6 @@ function D.Plan(index)
         plan.pays = plan.average <= plan.payUpTo
     end
     plan.state = slot.done and "done" or slot.max == 0 and "set a max" or data.low <= slot.max and "IN RANGE" or "above max"
-    plan.self = (slot.need or 0) > 0 or slot.craft
     return plan
 end
 
@@ -181,7 +196,7 @@ end
 function D.Buy(index, anyway)
     local plan = D.Plan(index)
     if not plan or not plan.buy or plan.buy.qty <= 0 then
-        return false, "nothing to buy"
+        return false, plan and plan.capped and plan.buy.want > 0 and "you hold as much of this as your limit allows" or "nothing to buy"
     end
     if plan.data.stale or GetTime() - plan.data.t > 60 then
         return false, "that stock check is old, wait for the next one"

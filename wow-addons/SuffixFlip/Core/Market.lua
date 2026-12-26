@@ -61,11 +61,11 @@ function K.Seen(itemID, suffixName, suffixID, itemLevel, price, quantity)
         entry.scan, entry.p, entry.p2, entry.q = scanID, nil, nil, 0
     end
     if not entry.p or price < entry.p then
-        entry.p, entry.p2 = price, entry.p
+        entry.p, entry.p2, entry.id2, entry.lv2 = price, entry.p, entry.id, entry.lv
         entry.id, entry.lv = suffixID, itemLevel
         entry.kq = quantity
     elseif not entry.p2 or price < entry.p2 then
-        entry.p2 = price
+        entry.p2, entry.id2, entry.lv2 = price, suffixID, itemLevel
     end
     entry.q = entry.q + quantity
     entry.t = now
@@ -121,6 +121,11 @@ function K.Prune()
         end
         if #list == 0 then
             ns.market.sales[key] = nil
+        end
+    end
+    for key, when in pairs(ns.market.cancels) do
+        if now - when > DAY then
+            ns.market.cancels[key] = nil
         end
     end
 end
@@ -235,10 +240,32 @@ end
 -- What this item and suffix should sell for.
 -- Returns { price, src, count, note } where src is "sold" (enough sales seen), "few" (some),
 -- "tsm" or "est" (the item's usual price times the suffix multiplier, less a haircut).
+--
+-- Seen sales run low, because a copy listed at the plain item's price goes first. So the price is the
+-- one three quarters of them stayed under. Some were cancels at a silly price, so until a sale of our
+-- own backs the name up it can't pass one and a half times the estimate.
+local function Estimate(itemID, suffixName)
+    local item = ns.Items.Get(itemID)
+    -- Sales beat listings: TradeSkillMaster's average for the item as a whole, when there is one.
+    local sales = FromTSM(itemID)
+    local base, seen = K.Baseline(itemID, suffixName)
+    base = sales or base
+    local mult = item and S.Multiplier(ns.market.mult, item.g, suffixName)
+    if base and mult then
+        return base * mult, base, mult, seen, sales and true or nil
+    end
+end
+
+local function FromSales(itemID, suffixName, prices, own)
+    local price = M.Percentile(prices, 0.75)
+    local estimate = own == 0 and Estimate(itemID, suffixName)
+    return math.floor(estimate and math.min(price, estimate * 1.5) or price)
+end
+
 function K.Value(itemID, suffixName)
     local prices, own, lastOwn = K.Sales(itemID, suffixName)
     if #prices >= ns.set.minSales and #prices > 0 then
-        return { price = math.floor(M.Median(prices)), src = "sold", count = #prices, own = own, lastOwn = lastOwn }
+        return { price = FromSales(itemID, suffixName, prices, own), src = "sold", count = #prices, own = own, lastOwn = lastOwn }
     end
     local entry = K.Entry(itemID, suffixName)
     local tsm, weekly
@@ -249,15 +276,13 @@ function K.Value(itemID, suffixName)
         return { price = math.floor(tsm), src = "tsm", count = weekly, own = own, lastOwn = lastOwn }
     end
     if #prices > 0 then
-        return { price = math.floor(M.Median(prices)), src = "few", count = #prices, own = own, lastOwn = lastOwn }
+        return { price = FromSales(itemID, suffixName, prices, own), src = "few", count = #prices, own = own, lastOwn = lastOwn }
     end
     if suffixName and suffixName ~= "" then
-        local item = ns.Items.Get(itemID)
-        local base, seen = K.Baseline(itemID, suffixName)
-        local mult = item and S.Multiplier(ns.market.mult, item.g, suffixName)
-        if base and mult then
-            local price = math.floor(base * mult * (1 - ns.set.estimateHaircut / 100))
-            return { price = price, src = "est", count = 0, full = math.floor(base * mult), base = base, mult = mult, others = seen, own = 0 }
+        local full, base, mult, seen, sales = Estimate(itemID, suffixName)
+        if full then
+            return { price = math.floor(full * (1 - ns.set.estimateHaircut / 100)), src = "est", count = 0, full = math.floor(full),
+                base = base, mult = mult, others = seen, own = 0, sales = sales }
         end
     end
 end

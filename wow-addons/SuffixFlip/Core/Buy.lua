@@ -237,7 +237,12 @@ local function Settle(check, ok, message)
         local entry = ns.market.price[deal.key]
         if entry and (ok or message == "someone was faster") then
             -- That listing is gone; the next cheapest is what's left.
-            entry.p, entry.p2 = entry.p2 or check.nextCopy, nil
+            if entry.p2 then
+                entry.p, entry.id, entry.lv = entry.p2, entry.id2, entry.lv2
+            else
+                entry.p = check.nextCopy
+            end
+            entry.p2, entry.id2, entry.lv2 = nil, nil, nil
             entry.q = math.max(0, entry.q - 1)
             if not entry.p then
                 entry.q = 0
@@ -266,6 +271,8 @@ local ERRORS = {}
 for name, text in pairs({
     NotEnoughMoney = "not enough gold", ItemNotFound = "someone was faster", BidOwn = "that is your own auction",
     DatabaseError = "the auction house had an error", HigherBid = "someone bid higher",
+    ItemNotAvailable = "someone was faster", HasRestriction = "your account can't buy that", IsBusy = "the auction house is busy",
+    Unavailable = "the auction house is unavailable", ItemHasQuote = "someone else is buying it",
 }) do
     local id = Enum.AuctionHouseError and Enum.AuctionHouseError[name]
     if id then

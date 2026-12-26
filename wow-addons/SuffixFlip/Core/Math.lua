@@ -28,6 +28,33 @@ function M.Median(values)
     return (sorted[n / 2] + sorted[n / 2 + 1]) / 2
 end
 
+-- The value a share `q` of the list stays at or under.
+function M.Percentile(values, q)
+    if #values == 0 then
+        return nil
+    end
+    local sorted = {}
+    for i = 1, #values do
+        sorted[i] = values[i]
+    end
+    table.sort(sorted)
+    return sorted[max(1, ceil(#sorted * q - 1e-9))]
+end
+
+-- The price of the middle unit on a ladder. A few units at 4g don't move it.
+function M.MiddleUnit(tiers)
+    local stock, before = 0, 0
+    for _, tier in ipairs(tiers) do
+        stock = stock + tier.qty
+    end
+    for _, tier in ipairs(tiers) do
+        before = before + tier.qty
+        if before * 2 >= stock then
+            return tier.price
+        end
+    end
+end
+
 -- What the mail brings after the auction house takes its share.
 function M.Net(sell)
     return sell - floor(sell * M.AH_CUT + 1e-6)
@@ -108,14 +135,14 @@ end
 -- Looks for a gap in the price ladder: cheap units with a much dearer pile behind them. Buying
 -- everything up to the gap and relisting 1c under the next pile needs no price history.
 -- Returns { units, cost, max, next, sell, profit, pct } for the best gap `budget` can take. `cap` is
--- the most to count on for one unit.
-function M.BestGap(tiers, budget, minUnits, cap)
+-- the most to count on for one unit, `maxUnits` the most that would sell in good time.
+function M.BestGap(tiers, budget, minUnits, cap, maxUnits)
     local units, cost, best = 0, 0, nil
     for index = 1, #tiers - 1 do
         local tier = tiers[index]
         units = units + tier.qty
         cost = cost + tier.qty * tier.price
-        if cost > budget then
+        if cost > budget or maxUnits and units > maxUnits then
             break
         end
         local sell = min(tiers[index + 1].price - 1, cap)

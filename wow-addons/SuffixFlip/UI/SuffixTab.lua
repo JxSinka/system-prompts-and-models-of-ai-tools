@@ -107,17 +107,18 @@ local function Explain(deal)
     local value = deal.value
     local lines = {}
     if value.src == "est" then
-        lines[1] = ("Estimate: other suffixes sit around %s, this one is worth about %.1fx, less %d%% to be careful."):format(
-            M.Plain(value.base), value.mult, ns.set.estimateHaircut)
+        lines[1] = ((value.sales and "Estimate: the item sells for around %s (TSM)" or "Estimate: other suffixes sit around %s")
+            .. ", this one is worth about %.1fx, less %d%% to be careful."):format(M.Plain(value.base), value.mult, ns.set.estimateHaircut)
     elseif value.src == "tsm" then
         lines[1] = "Resale price: TradeSkillMaster's region sale average."
     else
-        lines[1] = ("Resale price: middle of %d sales seen, %d of them yours."):format(value.count, value.own or 0)
+        lines[1] = ("Resale price: from %d sales seen, %d of them yours."):format(value.count, value.own or 0)
     end
     if deal.capped then
         lines[#lines + 1] = ("Held under the next copy at %s."):format(M.Plain(deal.nextCopy))
     end
-    lines[#lines + 1] = ("Seen %s ago. Listing it takes a deposit of %s."):format(M.Ago(ns.Now() - deal.seen), M.Plain(ns.Scan.Deposit(deal.itemID)))
+    lines[#lines + 1] = ("Seen %s ago. Each listing takes a deposit of %s, lost if it doesn't sell."):format(
+        M.Ago(ns.Now() - deal.seen), M.Plain(ns.Scan.Deposit(deal.itemID)))
     for _, reason in pairs(deal.fails) do
         lines[#lines + 1] = W.Color(W.RED, "Misses: " .. reason)
     end
@@ -174,8 +175,11 @@ function tab.Create(left, right)
     fields[9] = W.Check(left, "Rare items too", 5, 234, function() return set.includeRare end, function(v) set.includeRare = v end)
     fields[10] = W.Check(left, "Wheel buys", 5, 254, function() return set.wheel end, function(v) set.wheel = v UI.Dirty() end,
         "Over the card, one notch checks the live price and the next one buys. On the Post tab, each notch posts one.")
-    W.Text(left, "0 = not used, or automatic for gold in one buy. Red misses a rule. \"est\" is a guess and never counts as ready.",
-        8, 282, "GameFontDisableSmall", 148)
+    fields[11] = W.Check(left, "Trust estimates of 2x", 5, 274, function() return set.trustEst end, function(v) set.trustEst = v UI.Changed() end,
+        "Lets an estimate count as Ready without sales, for names worth at least twice the plain item and with a tenth of your gold at most. "
+        .. "It fills the first days, and it is only as good as the table on the Names tab.")
+    W.Text(left, "0 = off, or automatic for gold in one buy. Red misses a rule. \"est\" is a guess.",
+        8, 300, "GameFontDisableSmall", 148)
     stats = W.Text(left, "", 8, 346, "GameFontHighlightSmall", 150)
 
     local top = W.Panel(right, 0, 0, UI.RIGHT_W, 116)

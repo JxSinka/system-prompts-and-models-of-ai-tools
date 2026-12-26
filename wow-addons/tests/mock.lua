@@ -618,6 +618,8 @@ local function Install(options)
         assert(type(sorts) == "table")
         Send("QueryOwnedAuctions", function() self:Fire("OWNED_AUCTIONS_UPDATED") end)
     end
+    AH.HasFullOwnedAuctionResults = function() return self.ownedPartial ~= true end
+    AH.SupportsCopperValues = function() return self.noCopper ~= true end
     AH.GetOwnedAuctions = function()
         local out = {}
         for _, auction in ipairs(self.auctions) do

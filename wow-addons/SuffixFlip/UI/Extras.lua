@@ -247,7 +247,7 @@ function UI.SelfCheck()
         "GetItemKeyInfo", "PlaceBid", "GetNumCommoditySearchResults", "GetCommoditySearchResultInfo", "StartCommoditiesPurchase",
         "ConfirmCommoditiesPurchase", "CancelCommoditiesPurchase", "PostItem", "PostCommodity", "ConfirmPostItem", "ConfirmPostCommodity",
         "CalculateItemDeposit", "CalculateCommodityDeposit", "QueryOwnedAuctions", "GetOwnedAuctions", "CancelAuction", "CanCancelAuction",
-        "GetCancelCost", "IsSellItemValid", "GetItemCommodityStatus", "IsThrottledMessageSystemReady",
+        "GetCancelCost", "HasFullOwnedAuctionResults", "SupportsCopperValues", "IsSellItemValid", "GetItemCommodityStatus", "IsThrottledMessageSystemReady",
     }) do
         if type(C_AuctionHouse[name]) ~= "function" then
             missing[#missing + 1] = "C_AuctionHouse." .. name
@@ -257,6 +257,9 @@ function UI.SelfCheck()
         if not Enum.AuctionHouseFilter[name] then
             missing[#missing + 1] = "Enum.AuctionHouseFilter." .. name
         end
+    end
+    if ns.Scan.unnamed > 0 then
+        missing[#missing + 1] = ("the names of %d auction rows this session, which stay off the lists"):format(ns.Scan.unnamed)
     end
     for _, event in ipairs(ns.missingEvents or {}) do
         missing[#missing + 1] = "event " .. event

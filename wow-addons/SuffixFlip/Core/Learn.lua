@@ -149,7 +149,12 @@ function L.SearchCopies(itemID, group, front, done)
     ns.Queue.Push({
         group = group, name = "copies of " .. itemID, front = front, retries = 1,
         send = function()
-            if ns.Items.IsGear(itemID) then
+            local info = C_AuctionHouse.GetItemKeyInfo(itemKey)
+            local equipment = ns.Items.IsGear(itemID)
+            if info and info.isEquipment ~= nil then
+                equipment = info.isEquipment
+            end
+            if equipment then
                 C_AuctionHouse.SendSellSearchQuery(itemKey, SORTS, true)
             else
                 C_AuctionHouse.SendSearchQuery(itemKey, SORTS, true)

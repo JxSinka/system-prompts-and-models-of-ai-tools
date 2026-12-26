@@ -5,6 +5,7 @@ local W, M, S, UI = ns.W, ns.Math, ns.Suffix, ns.UI
 
 local tab = { id = "cancel", label = "Cancel", width = 54, startText = "Check Listings" }
 local list, title, note, cancelButton, summary
+local fields = {}
 local message = ""
 
 tab.start = function() ns.Ledger.QueryOwned(true) tab.fresh = true end
@@ -38,10 +39,22 @@ tab.Press = Press
 
 function tab.Create(left, right)
     W.Text(left, W.Color(W.GOLD, "When to cancel"), 8, 10)
-    W.Text(left, "Cancelling loses the deposit, so an undercut is only worth chasing when 1c under the new copy still "
-        .. "makes the profit you set on the Suffix tab, deposit included.\n\nCopies far below you are marked too: buying them is often better.",
-        8, 28, "GameFontDisableSmall", 148)
-    summary = W.Text(left, "", 8, 170, "GameFontHighlightSmall", 148)
+    local set = ns.set
+    fields[1] = W.Check(left, "Tied, theirs newer", 5, 26, function() return set.cancelTied end, function(value)
+        set.cancelTied = value
+        ns.Sell.RejudgeOwned()
+    end)
+    W.Text(left, "Ignore under", 8, 56)
+    fields[2] = W.Number(left, 104, 51, 36, function() return set.cancelIgnorePct end, function(value)
+        set.cancelIgnorePct = value
+        ns.Sell.RejudgeOwned()
+    end, 0, 100)
+    W.Text(left, "%", 144, 56)
+    W.Text(left, "Cancelling loses the deposit. An undercut is only chased when 1c under the new copy still makes the "
+        .. "profit you set on the Suffix tab, the deposit is under 2% of the price, and you haven't cancelled that name today."
+        .. "\n\nCopies far below you are marked too: buying them is often better.",
+        8, 84, "GameFontDisableSmall", 148)
+    summary = W.Text(left, "", 8, 226, "GameFontHighlightSmall", 148)
 
     local top = W.Panel(right, 0, 0, UI.RIGHT_W, 44)
     note = W.Text(top, "", 10, 10, "GameFontHighlightSmall", 440, "LEFT", 2)
@@ -75,6 +88,9 @@ function tab.Create(left, right)
 end
 
 function tab.Refresh()
+    for _, field in ipairs(fields) do
+        field:Refresh()
+    end
     local rows = ns.Sell.cancelRows
     local worth, total = 0, 0
     for _, row in ipairs(rows) do
@@ -138,7 +154,7 @@ names.Rows = Rows
 function names.Create(left, right)
     W.Text(left, W.Color(W.GOLD, "What a name is worth"), 8, 10)
     W.Text(left, "Each number multiplies the usual price of an item's other suffixes. Of Shadow Wrath at 10.5 means a cloth "
-        .. "piece whose other names go for 1g is worth about 10g with it.\n\nGrey comes from the video's December 2026 table. "
+        .. "piece whose other names go for 1g is worth about 10g with it.\n\nGrey comes from the video's December 2026 table (Weapon is one wand). "
         .. "Green has been learned from your own scans; hover a row to see from how many items.", 8, 28, "GameFontDisableSmall", 148)
     counter = W.Text(left, "", 8, 220, "GameFontHighlightSmall", 148)
     local panel = W.Panel(right, 0, 0, UI.RIGHT_W, UI.HEIGHT)

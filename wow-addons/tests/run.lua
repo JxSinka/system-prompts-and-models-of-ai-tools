@@ -488,7 +488,7 @@ Test("sales learned while scanning turn an estimate into a ready deal", function
     local deal = ns.Scan.deals[1]
     Eq(deal.key, "20003|of Shadow Wrath")
     Eq(deal.value.src, "sold")
-    Eq(deal.sell, 50001)
+    Eq(deal.sell, 50002)
     Eq(deal.pass, true)
     ns.set.countVanished = false
     ns.Scan.RefreshDeals()
@@ -744,7 +744,7 @@ end)
 
 Test("gear prices: suffix price, 1c under, hold back", function()
     local _, ns = Client()
-    local set = { minProfitPct = 60, maxOwn = 2, gearMinPrice = 2000 }
+    local set = { minProfitPct = 60, latePct = 10, maxOwn = 2, gearMinPrice = 2000 }
     local row = { suffix = "of the Owl", cost = 10000, src = "suffix", vendor = 100 }
     local sold = { price = 40000, src = "sold", count = 5 }
     local plan = ns.Sell.PriceGear(row, sold, {}, set)
@@ -774,6 +774,8 @@ Test("gear prices: suffix price, 1c under, hold back", function()
     Eq(plan.why, "start price")
     assert(M.Profit(10000, plan.price) >= 10000)
     plan = ns.Sell.PriceGear({ suffix = "of the Owl", cost = 500, src = "suffix", vendor = 100 }, { price = 1500, src = "sold", count = 3 }, {}, set)
+    Eq(plan.hold, nil, "the minimum guards buying, not what is already bought")
+    plan = ns.Sell.PriceGear({ suffix = "of the Owl", src = "other", vendor = 100 }, { price = 1500, src = "sold", count = 3 }, {}, set)
     Eq(plan.why, "under your gear minimum")
 end)
 
@@ -1096,11 +1098,11 @@ Test("old prices are checked again before posting", function()
     Open(client, ns, "post")
     client:Advance(3)
     client:Advance(3600)
-    stock.buyout = 300
+    stock.buyout = 150
     client:Click(client:Find("Post", ns.UI.tabs.post.right.children[1]))
     client:Advance(3)
     Eq(client.calls.PostCommodity, nil)
-    Eq(ns.Sell.rows[1].price, 300)
+    Eq(ns.Sell.rows[1].price, 150)
 end)
 
 Test("only what we bought is queued, and an untick survives a rescan", function()
@@ -1403,11 +1405,13 @@ Test("a held item queues itself when its price becomes fine", function()
     local client, ns = Client()
     client:Give(20001, 9, 1)
     Robe(client, ns)
-    ns.set.gearMinPrice = 5000000
+    local cheap = { client:Auction(20001, 9, 300), client:Auction(20001, 9, 310) }
     Open(client, ns, "post")
     client:Advance(3)
     Eq(ns.Sell.Next(), nil)
-    ns.set.gearMinPrice = 2000
+    for _, auction in ipairs(cheap) do
+        ns.market.snap[20001].a[auction.id] = nil
+    end
     ns.Sell.Reprice(ns.Sell.rows[1])
     assert(ns.Sell.Next())
 end)
@@ -1438,6 +1442,233 @@ Test("a dip nobody else lists still gets a price", function()
     Eq(ns.Sell.rows[1].why, "none listed, start price")
     assert(ns.Sell.rows[1].price >= 36)
     Eq(ns.Sell.rows[1].queued, true)
+end)
+
+Test("a dear row of another item level doesn't wipe out a cheap vendor deal", function()
+    local client, ns = Client()
+    ns.Items.Get(2398)
+    client:Advance(1)
+    Open(client, ns, "vendor")
+    local base = client.G.C_AuctionHouse.GetBrowseResults
+    client.G.C_AuctionHouse.GetBrowseResults = function()
+        local rows = base()
+        for index, price in ipairs({ 50, 5000 }) do
+            rows[#rows + 1] = { itemKey = { itemID = 2398, itemLevel = index * 10, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = price, totalQuantity = 1 }
+        end
+        return rows
+    end
+    client:Click(client:Find("Start Scan"))
+    client:Advance(3)
+    Eq(#ns.Scan.SortedDeals(ns.Scan.vendorDeals, "profit"), 1)
+end)
+
+Test("gear whose key is still loading isn't filed as plain", function()
+    local client, ns = Client()
+    ns.Items.Get(20001)
+    client:Advance(1)
+    client.G.C_AuctionHouse.GetItemKeyInfo = function() return nil end
+    Eq(ns.Items.SuffixName({ itemID = 20001, itemLevel = 20, itemSuffix = 0 }), nil)
+end)
+
+Test("a partial auction list doesn't make listed copies look unsold", function()
+    local client, ns = Client()
+    Robe(client, ns)
+    client:Give(20001, 9, 1)
+    client.ownedPartial = true
+    Open(client, ns, "post")
+    client:Advance(3)
+    Eq(QueuedRows(ns), 0)
+    client.ownedPartial = false
+    client:Fire("OWNED_AUCTIONS_UPDATED")
+    client:Advance(3)
+    Eq(QueuedRows(ns), 1)
+end)
+
+Test("a list that never reports complete still works after a wait", function()
+    local client, ns = Client()
+    Robe(client, ns)
+    client:Give(20001, 9, 1)
+    client.ownedPartial = true
+    Open(client, ns, "post")
+    client:Advance(30)
+    Eq(QueuedRows(ns), 1)
+end)
+
+Test("prices are whole silver where the client wants that", function()
+    local client, ns = Client()
+    client.noCopper = true
+    Robe(client, ns)
+    client:Give(20001, 9, 1)
+    client:Auction(20001, 9, 9100)
+    Open(client, ns, "post")
+    client:Advance(3)
+    Eq(ns.Sell.rows[1].price, 9000)
+end)
+
+Test("ties and small undercuts follow the Cancel tab's settings", function()
+    local _, ns = Client()
+    local Judge = ns.Sell.JudgeCancel
+    local set = { minProfitPct = 60, cancelTied = true, cancelIgnorePct = 0, cancelMaxLoss = 2 }
+    Eq((Judge({ price = 5000, cost = 1000 }, 5000, set, 0, 0, true)), "cancel")
+    Eq((Judge({ price = 5000, cost = 1000 }, 5000, set, 0, 0, false)), "keep")
+    set.cancelTied, set.cancelIgnorePct = false, 5
+    Eq((Judge({ price = 5000, cost = 1000 }, 5000, set, 0, 0, true)), "keep")
+    Eq((Judge({ price = 5000, cost = 1000 }, 4900, set, 0, 0)), "keep")
+    Eq((Judge({ price = 5000, cost = 1000 }, 4500, set, 0, 0)), "cancel")
+end)
+
+Test("buying out a pile never makes a silly listing the resale price", function()
+    local client, ns = Client()
+    for price, count in pairs({ [20] = 200, [22] = 300, [25] = 300, [30] = 200, [41760] = 20 }) do
+        client:Auction(17056, 0, price, { count = count })
+    end
+    Open(client, ns, "suffix")
+    client:Click(client:Find("Full Scan"))
+    client:Advance(30)
+    Eq(#ns.Scan.Gaps(), 0)
+    ns.UI.tabs.dip.Watch(17056, 30, { pct = 100 })
+    client:Advance(8)
+    local plan = ns.Dip.Plan(1)
+    Eq(plan.buy.qty, 1000)
+    Eq(plan.resale, 25)
+    Eq(plan.pays, false)
+end)
+
+Test("an ordinary ladder is no gap", function()
+    local _, ns = Client()
+    local tiers = { { price = 20, qty = 100 }, { price = 22, qty = 200 }, { price = 24, qty = 200 }, { price = 26, qty = 200 },
+        { price = 28, qty = 150 }, { price = 30, qty = 100 }, { price = 35, qty = 60 }, { price = 60, qty = 40 } }
+    local gap = M.BestGap(tiers, 1e6, 5, ns.Dip.Reference(17056, tiers))
+    assert(not gap or gap.pct < 20, gap and gap.pct)
+end)
+
+Test("one commodity can't tie up more than one buy's worth of gold", function()
+    local client, ns = Client()
+    client:Auction(17056, 0, 100, { count = 5000 })
+    client:Auction(17056, 0, 300, { count = 9000 })
+    client.money = 1000000
+    Open(client, ns, "dip")
+    ns.UI.tabs.dip.Assign("17056")
+    ns.Dip.Slot(1).max = 100
+    client:Click(client:Find("Start Watch"))
+    client:Advance(2)
+    Eq(ns.Scan.BuyCap(), 125000)
+    Eq(ns.Dip.Plan(1).buy.total, 125000)
+    ns.Ledger.Bought({ key = "17056|", itemID = 17056, price = 125000, qty = 1250, src = "dip" })
+    client.money = 875000
+    Eq(ns.Dip.Plan(1).buy.qty, 0)
+    local ok, reason = ns.Dip.Buy(1)
+    Eq(ok, false)
+    assert(reason:find("limit"), reason)
+    ns.Dip.Slot(1).need = 2000
+    Eq(ns.Dip.Plan(1).buy.qty, 2000, "what you want for yourself has no such limit")
+end)
+
+Test("a deal has to survive losing its deposit a few times", function()
+    local client, ns = Client()
+    ns.Items.Get(15210)
+    client:Advance(1)
+    local item = ns.Items.Get(15210)
+    ns.market.price["15210|of Shadow Wrath"] = { p = 20000, q = 1, t = ns.Now(), n = 0 }
+    for _ = 1, 3 do
+        ns.Market.AddSale("15210|of Shadow Wrath", 40000)
+    end
+    ns.db.deposits = { [3] = 500 / item.v }
+    Eq(ns.Scan.Appraise(15210, "of Shadow Wrath", 20000).fails.profit, nil)
+    ns.db.deposits[3] = 5000 / item.v
+    local deal = ns.Scan.Appraise(15210, "of Shadow Wrath", 20000)
+    assert(deal.pct > 60 and deal.fails.profit:find("lost deposits"), deal.fails.profit)
+end)
+
+Test("no more gear once half of everything is in gear", function()
+    local client, ns = Client()
+    client.money = 1000000
+    for _ = 1, 3 do
+        ns.Market.AddSale("15210|of Shadow Wrath", 400000)
+    end
+    ns.Ledger.Bought({ key = "20001|of the Owl", itemID = 20001, price = 900000, src = "suffix" })
+    Eq(ns.Scan.Appraise(15210, "of Shadow Wrath", 40000).fails.gold, nil)
+    ns.Ledger.Bought({ key = "20002|of the Owl", itemID = 20002, price = 200000, src = "suffix" })
+    assert(ns.Scan.Appraise(15210, "of Shadow Wrath", 40000).fails.gold:find("in gear"))
+end)
+
+Test("seen sales can't lift a name past 1.5x its estimate until one is ours", function()
+    local client, ns = Client()
+    ns.Items.Get(15210)
+    client:Advance(1)
+    for index, name in ipairs({ "of the Owl", "of the Bear", "of the Eagle", "of Spirit" }) do
+        ns.Market.Seen(15210, name, index, 0, 10000, 1)
+    end
+    ns.Items.Get(15210)
+    local estimate = ns.Market.Value(15210, "of Shadow Wrath").full
+    for _ = 1, 3 do
+        ns.Market.AddSale("15210|of Shadow Wrath", estimate * 2)
+    end
+    Eq(ns.Market.Value(15210, "of Shadow Wrath").price, math.floor(estimate * 1.5))
+    ns.Market.AddSale("15210|of Shadow Wrath", estimate * 2, true)
+    Eq(ns.Market.Value(15210, "of Shadow Wrath").price, estimate * 2)
+end)
+
+Test("an estimate is Ready only when trusted, worth 2x and cheap for the purse", function()
+    local client, ns = Client()
+    client.money = 1000000
+    for index, name in ipairs({ "of the Owl", "of the Bear", "of the Eagle", "of Spirit" }) do
+        ns.Market.Seen(15210, name, index, 0, 100000, 1)
+    end
+    ns.Items.Get(15210)
+    client:Advance(1)
+    assert(ns.Scan.Appraise(15210, "of Shadow Wrath", 90000).fails.sales)
+    ns.set.trustEst = true
+    Eq(ns.Scan.Appraise(15210, "of Shadow Wrath", 90000).fails.sales, nil)
+    assert(ns.Scan.Appraise(15210, "of Shadow Wrath", 110000).fails.sales, "over a tenth of the purse")
+end)
+
+Test("after a day in hand gear settles for a smaller profit", function()
+    local _, ns = Client()
+    local set = { minProfitPct = 60, latePct = 10, maxOwn = 2, gearMinPrice = 2000 }
+    local copies = { { "of the Owl", 14000 }, { "of the Owl", 14100 } }
+    local row = { suffix = "of the Owl", cost = 10000, src = "suffix", vendor = 100 }
+    local value = { price = 40000, src = "sold", count = 5 }
+    Eq(ns.Sell.PriceGear(row, value, copies, set).hold, true)
+    row.late = true
+    local plan = ns.Sell.PriceGear(row, value, copies, set)
+    Eq(plan.hold, nil)
+    Eq(plan.price, 13999)
+end)
+
+Test("a cancel must cost little and happens once a day per name", function()
+    local _, ns = Client()
+    local Judge = ns.Sell.JudgeCancel
+    Eq((Judge({ price = 50000, cost = 10000 }, 45000, ns.set, 0, 900)), "cancel")
+    Eq((Judge({ price = 50000, cost = 10000 }, 45000, ns.set, 0, 1100)), "keep")
+    Eq((Judge({ price = 50000, cost = 10000 }, 45000, ns.set, 0, 900, nil, true)), "keep")
+    Eq((Judge({ price = 100, cost = 20, quantity = 500 }, 90, ns.set, 0, 900)), "cancel", "a stack shares its deposit")
+end)
+
+Test("mail without the suffix still finds the sale", function()
+    local client, ns = Client()
+    ns.Items.Get(15210)
+    client:Advance(1)
+    ns.Ledger.Bought({ key = "15210|of Shadow Wrath", itemID = 15210, price = 65099, src = "suffix" })
+    ns.Ledger.Posted(1, { key = "15210|of Shadow Wrath", unit = 366432, qty = 1, t = ns.Now(), name = "Lunar Wand of Shadow Wrath" })
+    client.inbox[1] = { name = "Lunar Wand", price = 366432 }
+    client.G.TakeInboxMoney(1)
+    Eq(ns.Ledger.Own(15210, "of Shadow Wrath"), 0)
+end)
+
+Test("estimates prefer the item's sale average when TSM has one", function()
+    local client, ns = Client()
+    World.Fill(client)
+    Open(client, ns, "suffix")
+    client:Click(client:Find("Start Scan"))
+    client:Advance(10)
+    client.G.TSM_API = {
+        ToItemString = function(link) return "i:" .. link:match("item:(%d+)") end,
+        GetCustomPriceValue = function(source) return source == "DBRegionSaleAvg" and 1000 or 5000 end,
+    }
+    local value = ns.Market.Value(20001, "of Shadow Wrath")
+    Eq(value.src, "est")
+    Eq(value.base, 1000)
 end)
 
 ----------------------------------------------------------------------------------------------------

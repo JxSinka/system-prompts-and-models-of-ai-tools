@@ -31,7 +31,9 @@ end
 -- { price, why, hold, undercut }. hold means it should stay in the bag for now.
 function P.PriceGear(row, value, copies, set)
     local lowest, _, mine, mineLowest = P.SplitCopies(copies, row.suffix)
-    local floorPrice = row.cost and M.FloorPrice(row.cost, set.minProfitPct) or 0
+    -- After a day in hand any fair profit beats another deposit.
+    local floorPct = row.late and math.min(set.latePct, set.minProfitPct) or set.minProfitPct
+    local floorPrice = row.cost and M.FloorPrice(row.cost, floorPct) or 0
     -- One copy too cheap to follow will sell first; list at the market behind it. Two or more
     -- mean the market has moved, and the item waits.
     local under, above = 0, nil
@@ -73,7 +75,7 @@ function P.PriceGear(row, value, copies, set)
     end
     local guessed = not value or value.src == "est"
     if price < floorPrice then
-        price, why, guessed = floorPrice, ("cost +%d%%"):format(set.minProfitPct), true
+        price, why, guessed = floorPrice, ("cost +%d%%"):format(floorPct), true
     end
     -- When the price is a guess and copies are listed higher, don't undercut them by more than needed.
     if guessed and lowest and lowest - 1 > price then
@@ -95,7 +97,8 @@ function P.PriceGear(row, value, copies, set)
     if behind then
         why = "at market, copy under"
     end
-    if price < set.gearMinPrice then
+    -- The minimum is for your own things. What the addon bought has its deposit at stake already.
+    if price < set.gearMinPrice and not row.cost then
         return { price = price, hold = true, why = "under your gear minimum" }
     elseif row.vendor and row.vendor > 0 and M.Net(price) <= row.vendor then
         return { price = price, hold = true, why = "a vendor pays " .. M.Plain(row.vendor) }
@@ -116,6 +119,9 @@ function P.PriceCommodity(row, tiers, set)
         if not price then
             return { hold = true, why = "none listed to compare" }
         end
+    end
+    if row.cost and not alone and not ns.Market.Usual(row.itemID) and price > row.cost * 10 then
+        price = math.floor(row.cost * 10) -- only silly listings are left to compare with
     end
     local why = alone or how == "flow" and ("%d ahead, sells in ~%dh"):format(ahead, set.dipPriceHours)
         or how == "lowest" and "match the lowest" or ("%d ahead (guess)"):format(ahead)
@@ -174,6 +180,7 @@ function P.ScanBags()
                     local commodity = status == Enum.ItemCommodityStatus.Commodity
                     local key = S.Key(itemID, suffixName)
                     local cost, src = ns.Ledger.Cost(key)
+                    local _, newest = ns.Ledger.HeldCost(key)
                     if (bought[key] or 0) <= 0 then
                         cost, src = nil, "other"
                     elseif not commodity then
@@ -188,7 +195,7 @@ function P.ScanBags()
                             id = commodity and "c" .. itemID or bag .. ":" .. slot .. ":" .. info.hyperlink,
                             bag = bag, slot = slot, itemID = itemID, suffix = suffixName or "", key = key,
                             link = info.hyperlink, qty = info.stackCount, commodity = commodity, cost = cost, src = src,
-                            vendor = item and item.v,
+                            vendor = item and item.v, late = cost and newest and ns.Now() - newest > 86400 or nil,
                         }
                         local before = old[row.id]
                         if before and not before.posted then
@@ -246,7 +253,7 @@ function P.Reprice(row)
         plan = P.PriceGear(row, ns.Market.Value(row.itemID, row.suffix), snap.a, ns.set)
     end
     row.waiting = nil
-    row.price, row.why, row.hold, row.undercut = plan.price, plan.why, plan.hold, plan.undercut
+    row.price, row.why, row.hold, row.undercut = P.Coin(plan.price), plan.why, plan.hold, plan.undercut
     if row.userQueued ~= nil then
         row.queued = row.userQueued
     else
@@ -254,6 +261,16 @@ function P.Reprice(row)
         row.queued = not row.hold and not row.failed and row.src ~= "other"
     end
     row.duration = P.Duration(row, row.undercut, ns.set)
+end
+
+-- Applies changed rules to the auctions already checked.
+function P.RejudgeOwned()
+    for _, row in ipairs(P.cancelRows) do
+        if not row.waiting and not row.cancelled then
+            P.JudgeRow(row)
+        end
+    end
+    ns.Fire("CANCEL")
 end
 
 -- Prices every row, asking the server once per item for fresh competition.
@@ -320,6 +337,15 @@ function P.Afford(row, location, quantity)
     return nil, deposit
 end
 
+-- Some clients only take whole silver, as Blizzard's own price boxes check.
+local function Coin(price)
+    if price and not C_AuctionHouse.SupportsCopperValues() then
+        return math.max(100, math.floor(price / 100) * 100)
+    end
+    return price
+end
+P.Coin = Coin
+
 -- Must run inside a click. The second click confirms when the game asks for confirmation.
 function P.Post(row, price, quantity)
     if P.pending and P.pending.needsConfirm then
@@ -353,11 +379,14 @@ function P.Post(row, price, quantity)
         P.PriceAll()
         return false, "prices were old, checking again"
     end
-    price = price or row.price
+    price = Coin(price or row.price)
     quantity = quantity or row.commodity and row.qty or 1
     local duration, deposit = P.Afford(row, location, quantity)
     if not duration then
         return false, "you can't afford the deposit of " .. M.Plain(deposit)
+    end
+    if not row.commodity then
+        ns.Scan.LearnDeposit(duration, deposit, row.vendor)
     end
     P.pending = { row = row, unit = price, qty = quantity, duration = duration, location = location, sent = GetTime(), deposit = deposit }
     local needsConfirm
@@ -484,18 +513,30 @@ end)
 P.cancelRows = {}
 
 -- auction = { price, cost }, lowest = cheapest other copy. Returns advice, reason.
-function P.JudgeCancel(auction, lowest, set, cancelCost, deposit)
+-- newerTie: someone listed at our price after us, and the video's author finds theirs sells first.
+-- recent: this name was cancelled within the last day. Chasing every undercut costs a deposit each
+-- time, and in a simulated week it cost more than the extra sales brought in.
+function P.JudgeCancel(auction, lowest, set, cancelCost, deposit, newerTie, recent)
     if not lowest then
         return "keep", "only copy"
     elseif lowest > auction.price then
         return "keep", "cheapest"
     elseif lowest == auction.price then
-        return "keep", "tied"
+        if not newerTie or not set.cancelTied then
+            return "keep", newerTie and "tied, theirs newer" or "tied"
+        end
+    elseif (auction.price - lowest) / auction.price * 100 < set.cancelIgnorePct then
+        return "keep", ("undercut under %d%%"):format(set.cancelIgnorePct)
     end
     local floorPrice = auction.cost and M.FloorPrice(auction.cost, set.minProfitPct) or 0
     local lost = (deposit or 0) + (cancelCost or 0)
-    if lowest - 1 < floorPrice or auction.cost and M.Net(lowest - 1) - lost <= auction.cost then
+    local each = lost / math.max(1, auction.quantity or 1) -- the deposit covers the stack, the price one unit
+    if lowest - 1 < floorPrice or auction.cost and M.Net(lowest - 1) - each <= auction.cost then
         return "keep", "too cheap to chase"
+    elseif recent then
+        return "keep", "cancelled one today"
+    elseif each > auction.price * set.cancelMaxLoss / 100 then
+        return "keep", "would lose " .. M.Plain(lost, 2)
     end
     local given = auction.price - (lowest - 1)
     if given > auction.price * 0.5 then
@@ -505,21 +546,28 @@ function P.JudgeCancel(auction, lowest, set, cancelCost, deposit)
 end
 
 local function JudgeRow(row)
-    local lowest
+    local lowest, newer
     if row.commodity then
         local data = ns.Dip.data[row.itemID]
         lowest = data and data.tiers and data.tiers[1] and data.tiers[1].price
     else
         local snap = ns.market.snap[row.itemID]
         lowest = snap and P.SplitCopies(snap.a, row.suffix)
+        for auctionID, copy in pairs(snap and snap.a or {}) do
+            if copy[1] == row.suffix and copy[2] == row.price and not copy[5] and auctionID > row.auctionID then
+                newer = true
+            end
+        end
     end
     row.lowest = lowest
     row.cost = ns.Ledger.Cost(row.key)
     local ok, cancelCost = pcall(C_AuctionHouse.GetCancelCost, row.auctionID)
     row.advice, row.why = P.JudgeCancel(row, lowest, ns.set, ok and cancelCost or nil,
-        (ns.market.posted[row.auctionID] or {}).deposit)
+        (ns.market.posted[row.auctionID] or {}).deposit, newer, ns.Now() - (ns.market.cancels[row.key] or 0) < 86400)
     row.waiting = nil
 end
+
+P.JudgeRow = JudgeRow
 
 local ownedTries = 0
 
@@ -631,6 +679,7 @@ ns.On("AUCTION_CANCELED", function(auctionID)
     for _, row in ipairs(P.cancelRows) do
         if row.auctionID == auctionID then
             row.cancelled, row.why = "done", "cancelled, now in your mail"
+            ns.market.cancels[row.key] = ns.Now()
         end
     end
     for _, auction in ipairs(ns.Ledger.owned) do
